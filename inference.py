@@ -43,7 +43,8 @@ def rotate_image(img: np.ndarray, angle: int) -> np.ndarray:
 
 
 def extract_patch_number(path: Path) -> int:
-    match = re.search(r"patch_(\d+)\.png$", path.name)
+    # 🚀 FIX: Handles both "patch_1.png" and "image_1.png" format seamlessly
+    match = re.search(r"(?:patch|image)_(\d+)\.png$", path.name)
     if not match:
         raise ValueError(f"Unexpected patch filename: {path.name}")
     return int(match.group(1))
@@ -145,7 +146,8 @@ class MSTStitcher:
         self.matcher = PyTorchGPU_Matcher(ratio_test=0.85, min_inliers=4)
 
     def _load_patches(self) -> Dict[int, np.ndarray]:
-        patch_paths = sorted(self.patches_dir.glob("patch_*.png"), key=extract_patch_number)
+        # 🚀 FIX: Grabs all PNGs regardless of naming prefix
+        patch_paths = sorted(self.patches_dir.glob("*.png"), key=extract_patch_number)
         images: Dict[int, np.ndarray] = {}
         for patch_path in patch_paths:
             image = cv2.imread(str(patch_path), cv2.IMREAD_COLOR)
@@ -172,8 +174,9 @@ class MSTStitcher:
         images = self._load_patches()
         if not images:
             raise ValueError("No patches found.")
-        if 0 not in images:
-            raise ValueError("patch_0.png is required as the top-left anchor.")
+            
+        # 🚀 FIX: Dynamically finds the root anchor instead of hardcoding 0
+        root_id = min(images.keys())
 
         features = self._build_rotation_features(images)
         patch_ids = sorted(features.keys())
@@ -217,13 +220,14 @@ class MSTStitcher:
             except np.linalg.LinAlgError:
                 pass
 
+        # 🚀 FIX: Initialize with root_id dynamically
         placed: Dict[int, Dict[str, object]] = {
-            0: {"angle": 0, "H": np.eye(3, dtype=np.float64), "parent": -1, "inliers": 0}
+            root_id: {"angle": 0, "H": np.eye(3, dtype=np.float64), "parent": -1, "inliers": 0}
         }
-        visited: Set[int] = {0}
+        visited: Set[int] = {root_id}
         priority_queue: List[Tuple[int, int, EdgeHypothesis]] = []
 
-        for edge in graph[0]:
+        for edge in graph[root_id]:
             heapq.heappush(priority_queue, (-edge.inliers, edge.dst, edge))
 
         while priority_queue and len(visited) < len(images):
@@ -376,11 +380,15 @@ def load_quantized_model(model_dir: str):
 
 
 def run_inference(args: argparse.Namespace) -> None:
-    patches_dir = os.path.join(args.test_dir, "patches")
+    # 🚀 FIX: Handles both "images" (TA standard) and "patches" folder naming
+    patches_dir = os.path.join(args.test_dir, "images")
+    if not os.path.isdir(patches_dir):
+        patches_dir = os.path.join(args.test_dir, "patches")
+
     test_csv_path = os.path.join(args.test_dir, "test.csv")
 
     if not os.path.isdir(patches_dir):
-        raise FileNotFoundError(f"Patches directory not found: {patches_dir}")
+        raise FileNotFoundError(f"Directory not found: {patches_dir}")
     if not os.path.isfile(test_csv_path):
         raise FileNotFoundError(f"CSV file not found: {test_csv_path}")
     if not os.path.isdir(LOCAL_MODEL_DIR):
@@ -492,7 +500,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--test_dir",
         required=True,
-        help="Path to the test directory containing patches/ and test.csv.",
+        help="Path to the test directory containing images/ and test.csv.",
     )
     return parser.parse_args()
 
